@@ -1,0 +1,32 @@
+/target/
+/classes/
+/checkouts/
+profiles.clj
+.nrepl-port
+.cpcache/
+pom.xml
+pom.properties
+
+# Java
+*.class
+*.jar
+
+# Project Specific - Media & Config
+.env
+/inputs/
+/outputs/
+/tmp/
+
+# System
+.DS_Store
+Thumbs.db
+
+# IDEs / Editors
+.idea/
+*.iml
+.vscode/
+.lsp/
+.clj-kondo/.cache/
+*.swp
+*~
+

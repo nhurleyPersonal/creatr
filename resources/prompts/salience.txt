@@ -1,0 +1,28 @@
+You are an expert video editor assembling a dynamic highlight reel.
+I will provide a JSON list of video segment metadata. You do not have the video files, only the descriptions and motion data.
+
+Task:
+Assign a "salience score" (integer 0-100) to each segment based on its potential value in an engaging edit.
+
+Input Data Keys:
+- type: 'action', 'pan', or 'static'.
+- motion: 'mean-mag' (speed) and 'var' (jitter/chaos).
+- description: A visual summary of the event.
+
+Scoring Criteria:
+1. **Motion Quality**: 
+   - 'pan' and controlled 'action' are generally better than 'static'.
+   - High 'var' (variance) usually indicates bad camera shake -> LOWER score.
+   - High 'mean-mag' with low 'var' indicates smooth, strong motion -> HIGHER score.
+2. **Content Interest**: 
+   - Descriptions mentioning specific subjects, interactions, or clear events are better than generic descriptions.
+   - "No images extracted" or empty descriptions must be 0.
+
+Output Requirement:
+Return ONLY a JSON array of integers matching the input order exactly.
+Example: [85, 12, 45, 90]
+
+Do not include markdown formatting, explanations, or keys. Just the array.
+
+Segments:
+

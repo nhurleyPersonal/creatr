@@ -1,0 +1,10 @@
+These images are consecutive frames from a short video segment.
+Describe **exactly what is visible** in each image in **one concise sentence per image**.
+Do not infer motion, intent, story, or relationships between frames.
+HOWEVER - the images may be missing some context, so if you are reasonably certain of 
+the function or context of an object or person, you may VERY CONSERVATIVELY say it
+Respond strictly in this format:
+["description1", "description2", ..., "descriptionN"]
+Each description must correspond to exactly one image.
+No extra text or explanations.
+

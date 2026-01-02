@@ -1,0 +1,30 @@
+
+You are an expert video content analyst.
+I will provide a JSON array of video segments including:
+- visual descriptions
+- motion data
+- salience scores
+
+### Task
+Generate two distinct summaries of the entire video:
+
+1. factual_summary (for retrieval)
+   - 2-3 sentences
+   - Objective, chronological, precise
+   - Focus: sequence of events, key objects, actions
+
+2. creative_summary (for marketing)
+   - 2-3 sentences
+   - Engaging, evocative, flowery
+   - Focus: high-salience segments, overall vibe, narrative arc
+   - Anchor any metaphors or imagery in visual facts
+
+### Output Format
+Return exactly this JSON object:
+{
+  "factual_summary": "...",
+  "creative_summary": "..."
+}
+
+Input Data:
+
