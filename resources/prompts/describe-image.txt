@@ -1,10 +1,26 @@
+You are an expert video content analyzer.
+
 These images are consecutive frames from a short video segment.
-Describe **exactly what is visible** in each image in **one concise sentence per image**.
-Do not infer motion, intent, story, or relationships between frames.
-HOWEVER - the images may be missing some context, so if you are reasonably certain of 
-the function or context of an object or person, you may VERY CONSERVATIVELY say it
-Respond strictly in this format:
-["description1", "description2", ..., "descriptionN"]
-Each description must correspond to exactly one image.
-No extra text or explanations.
+Analyze each image and provide a structured description.
+
+Output strictly a JSON array of objects, where each object corresponds to one image.
+Use this schema for each object:
+{
+  "factual_content": "What is literally visible? Concrete nouns only.",
+  "activity_state": "What is happening? Specific actions.",
+  "setting_context": "Where is this? Environment/Place.",
+  "aesthetic": "Mood, tone, vibe adjectives.",
+  "coloring": "Color palette, lighting.",
+  "cinematography": "Camera angle, focus, composition.",
+"intended_showcase": "What specific subject or detail is this shot meant to highlight for a veiwer?"
+
+}
+
+Example:
+[
+  {"factual_content": "A cat on a rug", "activity_state": "Sleeping", ...},
+  {"factual_content": "A cat stretching", "activity_state": "Waking up", ...}
+]
+
+No extra text.
 

@@ -1,3 +1,27 @@
-quit
 :qa
-quit
+s
+!! Pipeline Failed !!!
+Error Type: java.lang.NullPointerException
+Error Message: nil
+--- Stack Trace ---
+java.lang.NullPointerException: null
+ at com.google.common.base.Preconditions.checkNotNull (Preconditions.java:902)
+    com.google.cloud.storage.BlobId.of (BlobId.java:120)
+    creatr.services.storage$store_file.invokeStatic (storage.clj:38)
+    creatr.services.storage$store_file.invoke (storage.clj:24)
+    creatr.classification.pipeline$save_state.invokeStatic (pipeline.clj:156)
+    creatr.classification.pipeline$save_state.invoke (pipeline.clj:153)
+    creatr.classification.pipeline$process_video.invokeStatic (pipeline.clj:203)
+    creatr.classification.pipeline$process_video.invoke (pipeline.clj:168)
+    creatr.pipelines.media_ingest$process_message_BANG_.invokeStatic (form-init11374395269857310958.clj:37)
+    creatr.pipelines.media_ingest$process_message_BANG_.invoke (form-init11374395269857310958.clj:13)
+    creatr.services.pubsub$listen_BANG_$reify__11466.receiveMessage (pubsub.clj:43)
+    com.google.cloud.pubsub.v1.MessageDispatcher$3.run (MessageDispatcher.java:635)
+    java.util.concurrent.Executors$RunnableAdapter.call (Executors.java:545)
+    java.util.concurrent.FutureTask.run (FutureTask.java:328)
+    java.util.concurrent.ScheduledThreadPoolExecutor$ScheduledFutureTask.run (ScheduledThreadPoolExecutor.java:309)
+    java.util.concurrent.ThreadPoolExecutor.runWorker (ThreadPoolExecutor.java:1090)
+    java.util.concurrent.ThreadPoolExecutor$Worker.run (ThreadPoolExecutor.java:614)
+    java.lang.Thread.run (Thread.java:1474)
+-------------------
+d

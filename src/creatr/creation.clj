@@ -1,136 +1,174 @@
 (ns creatr.creation
-  (:require [clojure.java.shell :refer [sh]]
-            [clojure.java.io :as io]
-            [next.jdbc :as jdbc]
-            [cheshire.core :as json]
-            [creatr.services.db :as db]
-            [clojure.string :as st]))
+  (:require
+   [clojure.java.shell :refer [sh]]
+   [clojure.java.io :as io]
+   [cheshire.core :as json]
+   [creatr.classification.cv :as cv]
+   [creatr.services.storage :as storage]
+   [clojure.string :as st])
+  (:import [org.postgresql.util PGobject]))
 
-(defn- ensure-dir [path]
-  (let [f (io/file path)]
-    (when-not (.exists f) (.mkdirs f))
-    path))
+(defn- parse-json [v]
+  (cond
+    (string? v) (json/parse-string v true)
+    (instance? PGobject v) (json/parse-string (.getValue v) true)
+    (map? v) v
+    :else nil))
+
+(defn- ensure-local-file
+  "Ensures a video file is present locally. If URI is gs://, downloads it."
+  [uri]
+  (if (st/starts-with? uri "gs://")
+    (let [filename (last (st/split uri #"/"))
+          tmp-dir (io/file "tmp/inputs")
+          _ (when-not (.exists tmp-dir) (.mkdirs tmp-dir))
+          local-file (io/file tmp-dir filename)]
+      (when-not (.exists local-file)
+        (println "Downloading segment" uri "to" (.getPath local-file))
+        (storage/download-file uri (.getPath local-file)))
+      (.getAbsolutePath local-file))
+    ;; Fallback for local testing
+    (let [f (io/file uri)]
+      (if (.exists f)
+        (.getAbsolutePath f)
+        (str "inputs/" uri)))))
+
+(defn- get-val [m k]
+  (or (get m (keyword "source_media" (name k)))
+      (get m k)))
 
 (defn prepare-sequence
-  "Maps match-segments results to a sequence of clip specifications."
-  [match-results]
-  (let [match-ids (keys match-results)
-        ;; 1. Get match segments to determine order and ideal duration
-        match-segs (jdbc/execute! db/db-spec
-                                  ["SELECT id, start_time, end_time 
-                                    FROM match_segment 
-                                    WHERE id = ANY(?)
-                                    ORDER BY start_time ASC"
-                                   (int-array match-ids)])
+  "Transforms the match list into a sequence of clip specs.
+   matches: vector of {:segment ... :candidate ...}
+   total-duration: desired total length of the video in seconds."
+  [matches total-duration]
+  (println "Preparing sequence from" (count matches) "matches...")
 
-        ;; 2. Get top source for each match (first ID in the list)
-        source-ids (mapv #(first (get match-results (:match_segment/id %))) match-segs)
+  (let [valid-matches (filter (fn [{:keys [candidate]}]
+                                (and candidate
+                                     (:source_media/file_path candidate)
+                                     (or (:parsed-motion candidate)
+                                         (parse-json (:source_media/motion candidate)))))
+                              matches)]
 
-        sources (jdbc/execute! db/db-spec
-                               ["SELECT id, file_path, motion 
-                                 FROM source_media 
-                                 WHERE id = ANY(?)"
-                                (int-array source-ids)])
+    (loop [ms valid-matches
+           accumulated-time 0.0
+           results []]
+      (if (empty? ms)
+        results
+        (let [{:keys [segment candidate]} (first ms)
 
-        sources-map (zipmap (map :source_media/id sources) sources)]
+              ;; Dynamic Duration Calculation:
+              ;; Distribute the REMAINING time based on the REMAINING weights.
+              ;; This ensures that if a previous clip was clamped (too short),
+              ;; the lost time is redistributed to future clips.
+              remaining-time (max 0.0 (- total-duration accumulated-time))
+              remaining-weight (reduce + (map #(get-in % [:segment :rel-duration] 0.05) ms))
+              current-weight (get segment :rel-duration 0.05)
 
-    (mapv (fn [m-seg s-id]
-            (let [src (get sources-map s-id)
-                  motion (if (string? (:source_media/motion src))
-                           (json/parse-string (:source_media/motion src) true)
-                           (:source_media/motion src))
+              target-dur (if (pos? remaining-weight)
+                           (* (/ current-weight remaining-weight) remaining-time)
+                           0.0)
 
-                  ;; Source segment boundaries
-                  src-start (:start motion)
-                  src-end (:end motion)
-                  src-dur (- src-end src-start)
+              file-uri (:source_media/file_path candidate)
+              file-path (ensure-local-file file-uri)
 
-                  ;; Target duration
-                  ideal-dur (- (:match_segment/end_time m-seg)
-                               (:match_segment/start_time m-seg))]
+              motion (or (:parsed-motion candidate)
+                         (parse-json (:source_media/motion candidate)))
 
-              {:filename (str "inputs/" (:source_media/file_path src))
-               :ideal-duration ideal-dur
-               :video-duration src-dur
-               :source-start src-start}))
-          match-segs
-          source-ids)))
+              src-start (double (get motion :start 0.0))
+              src-end (double (get motion :end 0.0))
+              src-dur (- src-end src-start)
 
-(defn- process-segment
-  "Trims a clip to the ideal duration from the center, re-encoding to standard format."
-  [idx {:keys [filename ideal-duration video-duration]} temp-dir]
-  (let [use-full? (<= video-duration ideal-duration)
-        start (if use-full? 0.0 (/ (- video-duration ideal-duration) 2.0))
-        duration (if use-full? video-duration ideal-duration)
-        out-file (str temp-dir "/seg_" (format "%03d" idx) ".mp4")]
+              ;; Clamp to source availability
+              use-dur (min target-dur src-dur)
 
-    ;; We re-encode to ensure all segments have identical streams for concatenation
-    ;; Target: 1920x1080, H.264, AAC, 44.1kHz
-    (let [cmd ["ffmpeg" "-y"
-               "-ss" (str start)
-               "-i" filename
-               "-t" (str duration)
-               "-vf" "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
-               "-c:v" "libx264" "-preset" "fast" "-crf" "23"
-               "-c:a" "aac" "-ar" "44100" "-ac" "2"
-               out-file]
-          result (apply sh cmd)]
+              ;; Trim logic
+              trim-start (if (> (- src-dur use-dur) 1.0)
+                           (do
+                             (println "  Scanning" file-path "for best" use-dur "s...")
+                             (cv/find-best-trim file-path use-dur))
+                           (let [center (+ src-start (/ src-dur 2.0))
+                                 raw-start (- center (/ use-dur 2.0))]
+                             (max src-start (min raw-start (- src-end use-dur)))))]
 
-      (if (zero? (:exit result))
-        out-file
-        (throw (ex-info "FFmpeg processing failed" {:err (:err result) :cmd cmd}))))))
+          (recur (rest ms)
+                 (+ accumulated-time use-dur)
+                 (conj results {:filename file-path
+                                :trim-start trim-start
+                                :duration use-dur})))))))
 
 (defn create-video
-  "Assembles a final video from a vector of clip maps.
-   clips: [{:filename \"path\" :ideal-duration 3.0 :video-duration 5.0} ...]"
-  [clips output-filename]
-  (let [out-dir (ensure-dir "outputs/final")
-        temp-dir (ensure-dir "outputs/temp_build")
-        final-path (str out-dir "/" output-filename)
-        concat-list-path (str temp-dir "/concat_list.txt")]
+  "Stitches clips together using ffmpeg.
+   user-id: Owner of the output video
+   clips: vector of {:filename :trim-start :duration}
+   output-filename: desired filename (e.g. final.mp4)"
+  [user-id clips output-filename]
+  (let [out-dir (io/file "outputs/final")
+        _ (when-not (.exists out-dir) (.mkdirs out-dir))
+        safe-filename (if (st/ends-with? output-filename ".mp4")
+                        output-filename
+                        (str (st/replace output-filename #"\.[^.]+$" "") ".mp4"))
+        final-path (str "outputs/final/" safe-filename)
+        list-file (io/file out-dir "concat_list.txt")]
 
-    (println "Preparing to assemble" (count clips) "clips...")
+    (println "Processing" (count clips) "clips into" final-path "...")
 
-    ;; 1. Process/Trim each clip
-    (let [processed-files (map-indexed
-                           (fn [i clip]
-                             (println (format "[%d/%d] Processing: %s (%.1fs / %.1fs)"
-                                              (inc i) (count clips)
-                                              (:filename clip)
-                                              (:ideal-duration clip)
-                                              (:video-duration clip)))
-                             (process-segment i clip temp-dir))
-                           clips)]
+    (let [processed-files
+          (map-indexed
+           (fn [idx clip]
+             (let [temp-file (str "outputs/final/temp_" idx ".mp4")
 
-      ;; 2. Create Concat List
-      ;; FFmpeg concat requires absolute paths or relative to the list file. 
-      ;; Using absolute paths is safer here.
-      (spit concat-list-path
-            (st/join "\n" (map #(str "file '" (.getAbsolutePath (io/file %)) "'") processed-files)))
+                   src-res (sh "ffprobe" "-v" "error" "-show_entries" "format=duration" "-of" "default=noprint_wrappers=1:nokey=1" (:filename clip))
+                   src-total (try (Double/parseDouble (st/trim (:out src-res))) (catch Exception _ -1.0))]
 
-      ;; 3. Concatenate
-      (println "Concatenating segments to" final-path "...")
-      (let [result (sh "ffmpeg" "-y"
-                       "-f" "concat"
-                       "-safe" "0"
-                       "-i" concat-list-path
-                       "-c" "copy"
-                       final-path)]
+               (sh "ffmpeg"
+                   "-ss" (str (:trim-start clip))
+                   "-t" (str (:duration clip))
+                   "-i" (:filename clip)
+                   "-c:v" "libx264" "-pix_fmt" "yuv420p" "-preset" "ultrafast"
+                   "-vf" "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2"
+                   "-r" "30"
+                   "-c:a" "aac" "-ar" "44100" "-ac" "2"
+                   "-y"
+                   temp-file)
 
-        (if (zero? (:exit result))
-          (do
-            (println "Success! Video saved to:" final-path)
-            ;; 4. Cleanup Temps
-            (doseq [f processed-files] (io/delete-file f true))
-            (io/delete-file concat-list-path true))
+               (let [probe (sh "ffprobe" "-v" "error" "-show_entries" "format=duration" "-of" "default=noprint_wrappers=1:nokey=1" temp-file)
+                     actual (try (Double/parseDouble (st/trim (:out probe))) (catch Exception _ 0.0))]
+                 (println (format "  [%d] %s (SrcTotal: %.2fs) (Req: %.2fs -> Act: %.2fs) @ %.2fs"
+                                  idx (:filename clip) src-total (:duration clip) actual (:trim-start clip))))
 
-          (throw (ex-info "FFmpeg concatenation failed" {:err (:err result)})))))))
+               temp-file))
+           clips)]
+
+      (spit list-file (st/join "\n" (map #(str "file '" (.getName (io/file %)) "'") processed-files)))
+
+      (println "Concatenating...")
+      (sh "ffmpeg"
+          "-f" "concat"
+          "-safe" "0"
+          "-i" (.getAbsolutePath list-file)
+          "-c" "copy"
+          "-y"
+          final-path)
+
+      (doseq [f processed-files] (io/delete-file f true))
+      (io/delete-file list-file true)
+
+      (println "Video created locally:" final-path)
+
+      (when user-id
+        (let [uri (storage/store-target-video user-id final-path)]
+          (println "Upload complete:" uri))))))
 
 (comment
-  (create-video [{:filename "inputs/source_content/food_pan.MOV"
-                  :ideal-duration 2.0
-                  :video-duration 5.0}
-                 {:filename "inputs/source_content/luum.MP4"
-                  :ideal-duration 3.0
-                  :video-duration 10.0}]
-                "test_render.mp4"))
+  (let [dir (io/file "outputs/final")
+        files (->> (file-seq dir)
+                   (filter #(st/starts-with? (.getName %) "temp_"))
+                   (sort-by #(.getName %)))]
+    (println "Checking durations for" (count files) "temp files...")
+    (doseq [f files]
+      (let [res (sh "ffprobe" "-v" "error" "-show_entries" "format=duration" "-of" "default=noprint_wrappers=1:nokey=1" (.getAbsolutePath f))
+            dur (try (Double/parseDouble (st/trim (:out res)))
+                     (catch Exception _ -1.0))]
+        (println (.getName f) "->" dur)))))

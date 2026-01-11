@@ -1,8 +1,8 @@
-(ns creatr.frames
+(ns creatr.classification.frames
   (:require [clojure.java.shell :refer [sh]]
             [clojure.java.io :as io]
             [clojure.string :as st]
-            [creatr.cv :as cv]))
+            [creatr.classification.cv :as cv]))
 
 (defn- parse-ffmpeg-timestamps [stderr]
   (->> (st/split stderr #"\n")
@@ -55,7 +55,7 @@
 (defn smart-sample
   "Analyzes video to find optimal sampling timestamps based on shot classification."
   [inp]
-  (let [input-path (str "inputs/" inp)
+  (let [input-path inp
         duration (get-duration input-path)
         cuts (-> (detect-changes input-path 0.3)
                  (conj 0.0 duration)
@@ -99,10 +99,9 @@
           segments))))
 
 (defn extract-frames [inp]
-  (let [input-path (str "inputs/" inp)
-        filename (-> inp
-                     (st/replace "/" "_")
-                     (st/replace "\\" "_")
+  (let [input-path (if (.isAbsolute (io/file inp)) inp (str "inputs/" inp))
+        filename (-> (io/file inp)
+                     .getName
                      (st/split #"\.")
                      first)
         output-dir (io/file "outputs")
